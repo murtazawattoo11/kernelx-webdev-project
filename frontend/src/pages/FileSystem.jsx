@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   FolderTree,
   FileText,
@@ -13,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 
+const API_URL = 'http://localhost:5000/api/files';
+
 const BLOCK_COLORS = [
   'bg-cyan-500/90 text-slate-950 shadow-[0_0_12px_rgba(6,182,212,0.35)]',
   'bg-indigo-500/90 text-white shadow-[0_0_12px_rgba(99,102,241,0.35)]',
@@ -22,47 +24,49 @@ const BLOCK_COLORS = [
   'bg-purple-500/90 text-white shadow-[0_0_12px_rgba(168,85,247,0.35)]',
 ];
 
-const FileSystem = () => {
-  const [files, setFiles] = useState([
-    {
-      inode: 101,
-      name: 'kernel.sys',
-      folder: '/boot',
-      size: 4,
-      permissions: '-rwxr-xr-x',
-      allocation: 'Contiguous',
-      blocks: [0, 1, 2, 3],
-      color: BLOCK_COLORS[0],
-      content: 'KERNELX_BOOT_IMAGE_V1.0\nARCH=x86_64\nMMU=ENABLED',
-    },
-    {
-      inode: 102,
-      name: 'passwd.cfg',
-      folder: '/etc',
-      size: 2,
-      permissions: '-rw-r--r--',
-      allocation: 'Linked',
-      blocks: [5, 11],
-      color: BLOCK_COLORS[1],
-      content:
-        'root:x:0:0:System Administrator:/root:/bin/kxsh\nstudent:x:1000:1000::/home/student:/bin/kxsh',
-    },
-    {
-      inode: 103,
-      name: 'scheduler.log',
-      folder: '/var/log',
-      size: 3,
-      permissions: '-rw-rw-r--',
-      allocation: 'Indexed',
-      blocks: [8, 14, 21],
-      color: BLOCK_COLORS[2],
-      content:
-        '[INFO] Round Robin quantum initialized at 4ms.\n[INFO] 0 deadlocks detected.',
-    },
-  ]);
+const DEFAULT_FILES = [
+  {
+    inode: 101,
+    name: 'kernel.sys',
+    folder: '/boot',
+    size: 4,
+    permissions: '-rwxr-xr-x',
+    allocation: 'Contiguous',
+    blocks: [0, 1, 2, 3],
+    color: BLOCK_COLORS[0],
+    content: 'KERNELX_BOOT_IMAGE_V1.0\nARCH=x86_64\nMMU=ENABLED',
+  },
+  {
+    inode: 102,
+    name: 'passwd.cfg',
+    folder: '/etc',
+    size: 2,
+    permissions: '-rw-r--r--',
+    allocation: 'Linked',
+    blocks: [5, 11],
+    color: BLOCK_COLORS[1],
+    content:
+      'root:x:0:0:System Administrator:/root:/bin/kxsh\nstudent:x:1000:1000::/home/student:/bin/kxsh',
+  },
+  {
+    inode: 103,
+    name: 'scheduler.log',
+    folder: '/var/log',
+    size: 3,
+    permissions: '-rw-rw-r--',
+    allocation: 'Indexed',
+    blocks: [8, 14, 21],
+    color: BLOCK_COLORS[2],
+    content:
+      '[INFO] Round Robin quantum initialized at 4ms.\n[INFO] 0 deadlocks detected.',
+  },
+];
 
+const FileSystem = () => {
+  const [files, setFiles] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [selectedFolder, setSelectedFolder] = useState('ALL');
-  const [selectedInode, setSelectedInode] = useState(101);
+  const [selectedInode, setSelectedInode] = useState(null);
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState('/home');
   const [newSize, setNewSize] = useState(2);
@@ -71,10 +75,47 @@ const FileSystem = () => {
   const [editContent, setEditContent] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
+  // Load files from MongoDB on mount
+  useEffect(() => {
+    const fetchFiles = async () => {
+      try {
+        const res = await fetch(API_URL);
+        if (!res.ok) throw new Error('Failed to load files from backend');
+        const data = await res.json();
+
+        if (Array.isArray(data) && data.length > 0) {
+          setFiles(data);
+          setSelectedInode(data[0].inode);
+        } else {
+          // Seed default OS files into MongoDB on first run
+          const seeded = [];
+          for (const df of DEFAULT_FILES) {
+            const r = await fetch(API_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(df),
+            });
+            if (r.ok) seeded.push(await r.json());
+          }
+          setFiles(seeded);
+          setSelectedInode(seeded[0]?.inode || null);
+        }
+      } catch (err) {
+        console.error('FileSystem load error:', err.message);
+        setFiles([]);
+        setStatusMsg(`Backend Error: ${err.message} (Make sure port 5000 is running)`);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchFiles();
+  }, []);
+
   const TOTAL_BLOCKS = 32;
   const usedBlocksMap = {};
   files.forEach((f) => {
-    f.blocks.forEach((b) => {
+    (f.blocks || []).forEach((b) => {
       usedBlocksMap[b] = f;
     });
   });
@@ -89,7 +130,7 @@ const FileSystem = () => {
     ),
   ];
 
-  const createFile = (e) => {
+  const createFile = async (e) => {
     e.preventDefault();
     const cleanName = newName.trim();
     if (!cleanName) return;
@@ -125,7 +166,7 @@ const FileSystem = () => {
       }
       if (foundStart === -1) {
         setStatusMsg(
-          `Contiguous Allocation Failed: External fragmentation! Try Linked or Indexed allocation.`
+          'Contiguous Allocation Failed: External fragmentation! Try Linked or Indexed allocation.'
         );
         return;
       }
@@ -136,7 +177,7 @@ const FileSystem = () => {
 
     const nextInode =
       files.length > 0 ? Math.max(...files.map((f) => f.inode)) + 1 : 101;
-    const created = {
+    const payload = {
       inode: nextInode,
       name: cleanName,
       folder: newFolder,
@@ -148,21 +189,50 @@ const FileSystem = () => {
       content: `# File: ${newFolder}/${cleanName}\nCreated inside KernelX Virtual File System.`,
     };
 
-    setFiles([...files, created]);
-    setSelectedInode(nextInode);
-    setNewName('');
-    setStatusMsg(
-      `Created ${newFolder}/${cleanName} (Inode #${nextInode}) using ${newAlloc} allocation.`
-    );
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setStatusMsg(`DB Save Failed: ${errData.error || res.statusText}`);
+        return;
+      }
+
+      const created = await res.json();
+      setFiles((prev) => [...prev, created]);
+      setSelectedInode(created.inode);
+      setNewName('');
+      setStatusMsg(
+        `Saved ${newFolder}/${cleanName} (Inode #${created.inode}) to MongoDB Atlas.`
+      );
+    } catch (err) {
+      setStatusMsg(`Network Error: ${err.message}`);
+    }
   };
 
-  const deleteFile = (inode) => {
-    const updated = files.filter((f) => f.inode !== inode);
-    setFiles(updated);
-    if (selectedInode === inode) {
-      setSelectedInode(updated[0]?.inode || null);
+  const deleteFile = async (file) => {
+    try {
+      if (file._id) {
+        const res = await fetch(`${API_URL}/${file._id}`, { method: 'DELETE' });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          setStatusMsg(`Delete Failed: ${errData.error || res.statusText}`);
+          return;
+        }
+      }
+      const updated = files.filter((f) => f.inode !== file.inode);
+      setFiles(updated);
+      if (selectedInode === file.inode) {
+        setSelectedInode(updated[0]?.inode || null);
+      }
+      setStatusMsg(`Unlinked Inode #${file.inode} from MongoDB and freed its sectors.`);
+    } catch (err) {
+      setStatusMsg(`Delete Error: ${err.message}`);
     }
-    setStatusMsg(`Unlinked Inode #${inode} and freed its disk sectors.`);
   };
 
   const selectedFile = files.find((f) => f.inode === selectedInode) || files[0];
@@ -173,16 +243,32 @@ const FileSystem = () => {
     setIsEditing(true);
   };
 
-  const saveEdit = () => {
-    setFiles(
-      files.map((f) =>
-        f.inode === selectedFile.inode ? { ...f, content: editContent } : f
-      )
-    );
-    setIsEditing(false);
-    setStatusMsg(
-      `Saved changes to ${selectedFile.name} (Inode #${selectedFile.inode}).`
-    );
+  const saveEdit = async () => {
+    try {
+      if (selectedFile._id) {
+        const res = await fetch(`${API_URL}/${selectedFile._id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: editContent }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          setStatusMsg(`Update Failed: ${errData.error || res.statusText}`);
+          return;
+        }
+      }
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.inode === selectedFile.inode ? { ...f, content: editContent } : f
+        )
+      );
+      setIsEditing(false);
+      setStatusMsg(
+        `Saved changes to ${selectedFile.name} (Inode #${selectedFile.inode}) in MongoDB.`
+      );
+    } catch (err) {
+      setStatusMsg(`Update Error: ${err.message}`);
+    }
   };
 
   const visibleFiles =
@@ -203,7 +289,7 @@ const FileSystem = () => {
             Virtual File System (VFS) & Inode Manager
           </h2>
           <p className="text-sm text-slate-400 mt-1.5">
-            Create, read, modify, and unlink virtual files while visualizing Inode tables and disk sector allocation
+            Create, read, modify, and unlink virtual files with live MongoDB Atlas persistence
           </p>
         </div>
 
@@ -327,50 +413,56 @@ const FileSystem = () => {
           <h3 className="text-[11px] font-semibold text-slate-400 uppercase tracking-widest px-1">
             Directory Entries ({visibleFiles.length})
           </h3>
-          <div className="space-y-2.5">
-            {visibleFiles.map((file) => {
-              const isSelected = selectedFile?.inode === file.inode;
-              return (
-                <div
-                  key={file.inode}
-                  onClick={() => {
-                    setSelectedInode(file.inode);
-                    setIsEditing(false);
-                  }}
-                  className={`p-3.5 rounded-xl border cursor-pointer transition-all duration-150 flex items-center justify-between ${
-                    isSelected
-                      ? 'bg-emerald-500/10 border-emerald-500/40 shadow-sm shadow-emerald-500/10'
-                      : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/60'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-                      <FileText size={17} className="text-emerald-400" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-white">
-                        {file.name}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                        {file.folder} • #{file.inode} •{' '}
-                        <span className="text-cyan-400">{file.allocation}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      deleteFile(file.inode);
+          {loading ? (
+            <div className="text-center text-xs font-mono text-slate-400 py-8">
+              Loading VFS from MongoDB Atlas...
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {visibleFiles.map((file) => {
+                const isSelected = selectedFile?.inode === file.inode;
+                return (
+                  <div
+                    key={file._id || file.inode}
+                    onClick={() => {
+                      setSelectedInode(file.inode);
+                      setIsEditing(false);
                     }}
-                    className="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
-                    title="Delete File (rm)"
+                    className={`p-3.5 rounded-xl border cursor-pointer transition-all duration-150 flex items-center justify-between ${
+                      isSelected
+                        ? 'bg-emerald-500/10 border-emerald-500/40 shadow-sm shadow-emerald-500/10'
+                        : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700 hover:bg-slate-900/60'
+                    }`}
                   >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+                        <FileText size={17} className="text-emerald-400" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-white">
+                          {file.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                          {file.folder} • #{file.inode} •{' '}
+                          <span className="text-cyan-400">{file.allocation}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteFile(file);
+                      }}
+                      className="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                      title="Delete File (rm)"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Inode Inspector & File Viewer/Editor */}
@@ -398,7 +490,7 @@ const FileSystem = () => {
                 </div>
                 <div className="text-slate-500">Blocks Map:</div>
                 <div className="text-amber-400 text-right">
-                  [{selectedFile.blocks.join(', ')}]
+                  [{(selectedFile.blocks || []).join(', ')}]
                 </div>
               </div>
 
@@ -480,7 +572,7 @@ const FileSystem = () => {
                 }
                 className={`h-14 rounded-xl border flex flex-col items-center justify-center font-mono text-[10px] transition-all duration-200 ${
                   owner
-                    ? `${owner.color} border-transparent font-bold cursor-pointer hover:scale-105 ${
+                    ? `${owner.color || BLOCK_COLORS[0]} border-transparent font-bold cursor-pointer hover:scale-105 ${
                         isHighlighted ? 'ring-2 ring-white/70 scale-[1.03]' : ''
                       }`
                     : 'bg-slate-950/70 border-slate-800/80 text-slate-600'

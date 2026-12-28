@@ -1,7 +1,19 @@
-import React, { useState } from 'react';
-import { HardDrive, Play, RotateCcw, ArrowRightLeft, Save, Check } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import {
+  HardDrive,
+  Play,
+  RotateCcw,
+  ArrowRightLeft,
+  Save,
+  Check,
+  History,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { saveSimulationLog } from '../utils/logService';
+
+const LOGS_API = 'http://localhost:5000/api/logs';
 
 const DiskScheduling = () => {
   const [queueInput, setQueueInput] = useState('98, 183, 37, 122, 14, 124, 65, 67');
@@ -12,6 +24,39 @@ const DiskScheduling = () => {
   const [result, setResult] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+
+  // MongoDB History State
+  const [history, setHistory] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+
+  const fetchHistory = async () => {
+    try {
+      setLoadingHistory(true);
+      const res = await fetch(LOGS_API);
+      if (!res.ok) throw new Error('Failed to fetch history');
+      const data = await res.json();
+      setHistory(data.filter((log) => log.moduleName === 'Disk Scheduling'));
+    } catch (err) {
+      console.error('History fetch error:', err.message);
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchHistory();
+  }, []);
+
+  const handleDeleteHistory = async (id) => {
+    try {
+      const res = await fetch(`${LOGS_API}/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setHistory((prev) => prev.filter((item) => item._id !== id));
+      }
+    } catch (err) {
+      console.error('Delete history error:', err.message);
+    }
+  };
 
   const runDiskSimulation = () => {
     const maxTrack = Math.max(10, Number(diskSize) - 1);
@@ -214,7 +259,10 @@ const DiskScheduling = () => {
       },
     });
     setSaving(false);
-    if (ok) setSaved(true);
+    if (ok) {
+      setSaved(true);
+      await fetchHistory();
+    }
   };
 
   const resetDefaults = () => {
@@ -228,7 +276,7 @@ const DiskScheduling = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-8">
       {/* Header */}
       <div className="flex flex-wrap justify-between items-center gap-4">
         <div>
@@ -420,6 +468,62 @@ const DiskScheduling = () => {
           </div>
         </div>
       )}
+
+      {/* Saved Disk Simulation History (MongoDB Atlas) */}
+      <div className="bg-[#0f172a] p-5 rounded-xl border border-slate-800">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <History size={16} className="text-amber-400" /> Saved Disk Simulation History (MongoDB Atlas)
+          </h3>
+          <button
+            onClick={fetchHistory}
+            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+          >
+            <RefreshCw size={12} className={loadingHistory ? 'animate-spin' : ''} /> Sync
+          </button>
+        </div>
+
+        {loadingHistory ? (
+          <p className="text-xs text-slate-400 font-mono py-4 text-center">Loading history from database...</p>
+        ) : history.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4 text-center">
+            No Disk benchmarks saved yet. Run a disk scheduler and click &quot;Save Benchmark&quot; to persist it to MongoDB!
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-800 text-xs text-slate-400 uppercase">
+                  <th className="py-2 px-3">Algorithm</th>
+                  <th className="py-2 px-3">Summary</th>
+                  <th className="py-2 px-3">Saved At</th>
+                  <th className="py-2 px-3 text-right">Delete</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 text-xs">
+                {history.map((item) => (
+                  <tr key={item._id} className="hover:bg-slate-900/50">
+                    <td className="py-2.5 px-3 font-mono font-bold text-amber-400">{item.algorithm}</td>
+                    <td className="py-2.5 px-3 text-slate-300">{item.summary}</td>
+                    <td className="py-2.5 px-3 text-slate-500 font-mono">
+                      {new Date(item.createdAt).toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <button
+                        onClick={() => handleDeleteHistory(item._id)}
+                        className="text-slate-500 hover:text-rose-400 transition cursor-pointer"
+                        title="Delete from MongoDB"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
